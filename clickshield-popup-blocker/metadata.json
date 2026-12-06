@@ -1,0 +1,6 @@
+{
+  "name": "ClickShield Popup Blocker",
+  "description": "Manifest V3 Chrome extension studio, live click-to-play pop-up testbed, and unpacked bundle exporter for ClickShield Popup Blocker.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

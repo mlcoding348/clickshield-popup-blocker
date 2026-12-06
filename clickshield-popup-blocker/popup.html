@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ClickShield Popup Blocker</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup-shell">
+      <header class="popup-header">
+        <div class="brand-lockup">
+          <img src="icons/icon48.png" alt="ClickShield" class="brand-icon" width="22" height="22" />
+          <h1 class="brand-title">ClickShield</h1>
+        </div>
+        <button id="clear-history-btn" type="button" class="text-action-btn">
+          Clear History
+        </button>
+      </header>
+
+      <section class="master-panel" aria-label="Global protection control">
+        <div class="master-info">
+          <div id="global-status-label" class="master-title master-on">Protection ON</div>
+          <div class="master-subtitle">Global pop-up &amp; overlay blocking</div>
+        </div>
+        <button
+          id="global-toggle"
+          type="button"
+          role="switch"
+          aria-checked="true"
+          aria-labelledby="global-status-label"
+          class="switch-btn switch-master"
+        >
+          <span class="switch-thumb"></span>
+        </button>
+      </section>
+
+      <section class="site-panel" aria-label="Current site controls">
+        <div class="site-row">
+          <div class="site-info">
+            <span class="field-label">Active site</span>
+            <div id="site-hostname" class="site-hostname" title="">Loading...</div>
+          </div>
+          <div class="toggle-wrap">
+            <span id="pause-toggle-label" class="toggle-label">Pause on this site</span>
+            <button
+              id="pause-toggle"
+              type="button"
+              role="switch"
+              aria-checked="false"
+              aria-labelledby="pause-toggle-label"
+              class="switch-btn"
+            >
+              <span class="switch-thumb"></span>
+            </button>
+          </div>
+        </div>
+
+        <div class="status-divider"></div>
+
+        <div class="status-row">
+          <div id="status-message" class="status-message status-active">
+            Active — blocking pop-ups &amp; invisible overlays
+          </div>
+          <button id="temp-allow-btn" type="button" class="secondary-btn">
+            Temporarily Allow (30s)
+          </button>
+        </div>
+      </section>
+
+      <section class="history-section" aria-label="Blocked pop-up URLs">
+        <div class="history-header">
+          <h2 class="section-title">Blocked URLs</h2>
+          <div class="scope-tabs" role="tablist" aria-label="Blocked URL filter">
+            <button
+              id="scope-site-btn"
+              type="button"
+              role="tab"
+              aria-selected="true"
+              class="scope-tab is-active"
+            >
+              This site
+            </button>
+            <button
+              id="scope-all-btn"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              class="scope-tab"
+            >
+              All recent
+            </button>
+          </div>
+        </div>
+
+        <div id="blocked-list" class="blocked-list"></div>
+
+        <div id="empty-state" class="empty-state" hidden>
+          <p id="empty-title" class="empty-title">No pop-ups blocked on this site yet.</p>
+          <p class="empty-subtitle">
+            Click-to-play pop-up tabs and hijacked redirects will appear here with quick recovery controls.
+          </p>
+        </div>
+      </section>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>
