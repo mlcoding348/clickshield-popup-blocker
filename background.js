@@ -16,6 +16,14 @@ const STORAGE_KEYS = {
   EXPLICIT_OPEN_URLS: 'explicitOpenUrls'
 };
 
+const BADGE_COLORS = {
+  ON: '#16A34A',
+  OFF: '#64748B',
+  TEMP_ALLOW: '#D97706',
+  COUNT: '#2563EB'
+};
+
+const tempAllowBadgeTimers = new Map();
 let storageQueue = Promise.resolve();
 
 function enqueueStorage(fn) {
@@ -124,27 +132,189 @@ function safeGetWindow(windowId) {
   });
 }
 
-function updateBadge(tabId, count) {
-  if (typeof tabId !== 'number' || tabId < 0) return;
-  const text = count > 0 ? (count > 99 ? '99+' : String(count)) : '';
-  chrome.action.setBadgeBackgroundColor({ color: '#2563EB', tabId }, () => {
-    void chrome.runtime.lastError;
-  });
-  chrome.action.setBadgeText({ text, tabId }, () => {
-    void chrome.runtime.lastError;
-  });
+function normalizeHostname(urlOrHost) {
+  if (!urlOrHost || typeof urlOrHost !== 'string') return '';
+  const trimmed = urlOrHost.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('://')) {
+    return extractHostname(trimmed);
+  }
+  if (trimmed.includes('/') || trimmed.includes(':')) {
+    return '';
+  }
+  return trimmed.toLowerCase();
 }
 
 function isGlobalEnabledFlag(data) {
   return data[STORAGE_KEYS.GLOBAL_ENABLED] !== false;
 }
 
-function updateActionTitle(globalEnabled) {
-  const title = globalEnabled
-    ? 'ClickShield Popup Blocker (ON)'
-    : 'ClickShield Popup Blocker (OFF)';
-  chrome.action.setTitle({ title }, () => {
+function computeBadgeState({ globalEnabled, paused = false, tempAllowRemainingMs = 0, count = 0 }) {
+  if (!globalEnabled) {
+    return {
+      text: 'OFF',
+      color: BADGE_COLORS.OFF,
+      title: 'ClickShield Popup Blocker (OFF)'
+    };
+  }
+  if (count > 0) {
+    return {
+      text: count > 99 ? '99+' : String(count),
+      color: BADGE_COLORS.COUNT,
+      title: `ClickShield Popup Blocker (ON — ${count} blocked)`
+    };
+  }
+  if (paused) {
+    return {
+      text: 'OFF',
+      color: BADGE_COLORS.OFF,
+      title: 'ClickShield Popup Blocker (Paused on this site)'
+    };
+  }
+  if (tempAllowRemainingMs > 0) {
+    return {
+      text: '30s',
+      color: BADGE_COLORS.TEMP_ALLOW,
+      title: 'ClickShield Popup Blocker (Temporarily allowing pop-ups)'
+    };
+  }
+  return {
+    text: 'ON',
+    color: BADGE_COLORS.ON,
+    title: 'ClickShield Popup Blocker (ON)'
+  };
+}
+
+function applyBadgeVisual(tabId, badge) {
+  const target = typeof tabId === 'number' && tabId >= 0 ? { tabId } : {};
+  chrome.action.setBadgeBackgroundColor({ color: badge.color, ...target }, () => {
     void chrome.runtime.lastError;
+  });
+  if (typeof chrome.action.setBadgeTextColor === 'function') {
+    chrome.action.setBadgeTextColor({ color: '#FFFFFF', ...target }, () => {
+      void chrome.runtime.lastError;
+    });
+  }
+  chrome.action.setBadgeText({ text: badge.text, ...target }, () => {
+    void chrome.runtime.lastError;
+  });
+  chrome.action.setTitle({ title: badge.title, ...target }, () => {
+    void chrome.runtime.lastError;
+  });
+}
+
+function updateActionTitle(globalEnabled) {
+  applyBadgeVisual(
+    undefined,
+    computeBadgeState({ globalEnabled, paused: false, tempAllowRemainingMs: 0, count: 0 })
+  );
+}
+
+function updateBadge(tabId, count, globalEnabled = true) {
+  if (typeof tabId !== 'number' || tabId < 0) return;
+  applyBadgeVisual(
+    tabId,
+    computeBadgeState({
+      globalEnabled,
+      paused: false,
+      tempAllowRemainingMs: 0,
+      count: Number(count || 0)
+    })
+  );
+}
+
+async function syncTabBadge(tabId, urlOrHost = '', preloadedData = null) {
+  if (typeof tabId !== 'number' || tabId < 0) return;
+  const data =
+    preloadedData ||
+    (await getStorage([
+      STORAGE_KEYS.GLOBAL_ENABLED,
+      STORAGE_KEYS.PAUSED_DOMAINS,
+      STORAGE_KEYS.TEMP_ALLOW_UNTIL,
+      STORAGE_KEYS.TAB_COUNTS
+    ]));
+
+  const globalEnabled = isGlobalEnabledFlag(data);
+  const tabCounts = data[STORAGE_KEYS.TAB_COUNTS] || {};
+  const count = Number(tabCounts[String(tabId)] || 0);
+
+  let hostname = normalizeHostname(urlOrHost);
+  if (!hostname && globalEnabled && count === 0) {
+    const tab = await safeGetTab(tabId);
+    if (tab) {
+      hostname = extractHostname(tab.url || tab.pendingUrl || '');
+    }
+  }
+
+  const pausedDomains = data[STORAGE_KEYS.PAUSED_DOMAINS] || {};
+  const tempAllowUntil = data[STORAGE_KEYS.TEMP_ALLOW_UNTIL] || {};
+  const paused = Boolean(hostname && pausedDomains[hostname]);
+  const rawAllowUntil = hostname ? Number(tempAllowUntil[hostname] || 0) : 0;
+  const tempAllowRemainingMs = Math.max(0, rawAllowUntil - Date.now());
+
+  applyBadgeVisual(
+    tabId,
+    computeBadgeState({ globalEnabled, paused, tempAllowRemainingMs, count })
+  );
+}
+
+function clearTempAllowBadgeTimer(hostname) {
+  if (!hostname) return;
+  const existing = tempAllowBadgeTimers.get(hostname);
+  if (existing) {
+    clearTimeout(existing);
+    tempAllowBadgeTimers.delete(hostname);
+  }
+}
+
+function scheduleTempAllowBadgeRefresh(hostname, expiryMs) {
+  if (!hostname) return;
+  clearTempAllowBadgeTimer(hostname);
+  const delay = Math.max(0, Number(expiryMs || 0) - Date.now());
+  if (delay === 0) return;
+
+  const timer = setTimeout(() => {
+    tempAllowBadgeTimers.delete(hostname);
+    refreshBadgesForDomain(hostname);
+  }, delay + 80);
+  tempAllowBadgeTimers.set(hostname, timer);
+}
+
+async function refreshBadgesForDomain(hostname) {
+  if (!hostname) return;
+  const data = await getStorage([
+    STORAGE_KEYS.GLOBAL_ENABLED,
+    STORAGE_KEYS.PAUSED_DOMAINS,
+    STORAGE_KEYS.TEMP_ALLOW_UNTIL,
+    STORAGE_KEYS.TAB_COUNTS
+  ]);
+  chrome.tabs.query({}, (tabs) => {
+    if (chrome.runtime.lastError || !Array.isArray(tabs)) return;
+    for (const tab of tabs) {
+      if (typeof tab.id !== 'number') continue;
+      const tabHost = extractHostname(tab.url || tab.pendingUrl || '');
+      if (tabHost === hostname) {
+        syncTabBadge(tab.id, tabHost, data);
+      }
+    }
+  });
+}
+
+async function refreshAllTabBadges() {
+  const data = await getStorage([
+    STORAGE_KEYS.GLOBAL_ENABLED,
+    STORAGE_KEYS.PAUSED_DOMAINS,
+    STORAGE_KEYS.TEMP_ALLOW_UNTIL,
+    STORAGE_KEYS.TAB_COUNTS
+  ]);
+  updateActionTitle(isGlobalEnabledFlag(data));
+  chrome.tabs.query({}, (tabs) => {
+    if (chrome.runtime.lastError || !Array.isArray(tabs)) return;
+    for (const tab of tabs) {
+      if (typeof tab.id !== 'number') continue;
+      const tabHost = extractHostname(tab.url || tab.pendingUrl || '');
+      syncTabBadge(tab.id, tabHost, data);
+    }
   });
 }
 
@@ -217,7 +387,7 @@ function recordBlockedEntry({ url, sourceDomain, reason, sourceTabId }) {
     const dedupWindowMs = entryReason === 'promo-modal' ? 2000 : 600;
 
     // Avoid duplicate burst entries (and duplicate badge increments for promo modals)
-    const recentDup = history.slice(0, 5).some(
+    const recentDup = history.some(
       (item) =>
         item &&
         item.url === cleanUrl &&
@@ -255,7 +425,7 @@ function recordBlockedEntry({ url, sourceDomain, reason, sourceTabId }) {
     });
 
     if (typeof sourceTabId === 'number' && sourceTabId >= 0) {
-      updateBadge(sourceTabId, nextCount);
+      updateBadge(sourceTabId, nextCount, true);
     }
   });
 }
@@ -445,13 +615,20 @@ chrome.runtime.onInstalled.addListener(() => {
       [STORAGE_KEYS.PENDING_POPUPS]: {},
       [STORAGE_KEYS.EXPLICIT_OPEN_URLS]: {}
     });
-    updateActionTitle(globalEnabled);
+    await refreshAllTabBadges();
   });
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  refreshAllTabBadges();
 });
 
 chrome.tabs.onActivated.addListener((activeInfo) => {
   safeGetTab(activeInfo.tabId).then((tab) => {
-    if (tab) updateLastActiveTabContext(tab);
+    if (tab) {
+      updateLastActiveTabContext(tab);
+      syncTabBadge(tab.id, tab.url || tab.pendingUrl || '');
+    }
   });
 });
 
@@ -581,9 +758,11 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
         if (tabCounts[String(tabId)]) {
           delete tabCounts[String(tabId)];
           await setStorage({ [STORAGE_KEYS.TAB_COUNTS]: tabCounts });
-          updateBadge(tabId, 0);
         }
       });
+      await syncTabBadge(tabId, nextUrl);
+    } else if (changeInfo.status === 'complete') {
+      await syncTabBadge(tabId, nextUrl);
     }
   })();
 });
@@ -624,9 +803,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     case 'GET_SITE_STATUS': {
       const tabUrl = (sender.tab && sender.tab.url) || message.url || '';
       const hostname = extractHostname(tabUrl);
+      const senderTabId = sender.tab && typeof sender.tab.id === 'number' ? sender.tab.id : -1;
       getSiteStatusForHostname(hostname).then((status) => {
+        if (senderTabId >= 0) {
+          syncTabBadge(senderTabId, hostname);
+        }
         sendResponse(status);
       });
+      return true;
+    }
+
+    case 'SYNC_BADGE': {
+      const tabUrl = (sender.tab && sender.tab.url) || message.url || '';
+      const hostname = normalizeHostname(message.hostname || tabUrl);
+      const senderTabId = sender.tab && typeof sender.tab.id === 'number' ? sender.tab.id : message.tabId;
+      if (hostname) {
+        refreshBadgesForDomain(hostname).then(() => sendResponse({ ok: true }));
+      } else if (typeof senderTabId === 'number' && senderTabId >= 0) {
+        syncTabBadge(senderTabId, tabUrl).then(() => sendResponse({ ok: true }));
+      } else {
+        refreshAllTabBadges().then(() => sendResponse({ ok: true }));
+      }
       return true;
     }
 
@@ -670,7 +867,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               await setStorage({ [STORAGE_KEYS.TAB_COUNTS]: tabCounts });
             }
           });
-          updateBadge(tabId, 0);
+          await syncTabBadge(tabId, message.url || hostname);
         }
 
         const status = await getSiteStatusForHostname(hostname);
@@ -694,7 +891,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       enqueueStorage(async () => {
         await setStorage({ [STORAGE_KEYS.GLOBAL_ENABLED]: nextGlobal });
-        updateActionTitle(nextGlobal);
+        await refreshAllTabBadges();
         await broadcastStatusToAllTabs();
         const status = await getSiteStatusForHostname(hostname);
         sendResponse({ ok: true, ...status });
@@ -733,6 +930,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           [STORAGE_KEYS.TEMP_ALLOW_UNTIL]: tempAllowUntil
         });
 
+        clearTempAllowBadgeTimer(hostname);
+        await refreshBadgesForDomain(hostname);
         await broadcastStatusToDomain(hostname);
         const status = await getSiteStatusForHostname(hostname);
         sendResponse({ ok: true, ...status });
@@ -756,13 +955,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const tempAllowUntil = data[STORAGE_KEYS.TEMP_ALLOW_UNTIL] || {};
 
         delete pausedDomains[hostname];
-        tempAllowUntil[hostname] = Date.now() + TEMP_ALLOW_DURATION_MS;
+        const allowUntil = Date.now() + TEMP_ALLOW_DURATION_MS;
+        tempAllowUntil[hostname] = allowUntil;
 
         await setStorage({
           [STORAGE_KEYS.PAUSED_DOMAINS]: pausedDomains,
           [STORAGE_KEYS.TEMP_ALLOW_UNTIL]: tempAllowUntil
         });
 
+        scheduleTempAllowBadgeRefresh(hostname, allowUntil);
+        await refreshBadgesForDomain(hostname);
         await broadcastStatusToDomain(hostname);
         const status = await getSiteStatusForHostname(hostname);
         sendResponse({ ok: true, ...status });
@@ -809,13 +1011,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const tabCounts = data[STORAGE_KEYS.TAB_COUNTS] || {};
         if (typeof tabId === 'number' && tabId >= 0) {
           delete tabCounts[String(tabId)];
-          updateBadge(tabId, 0);
         }
 
         await setStorage({
           [STORAGE_KEYS.BLOCKED_HISTORY]: nextHistory,
           [STORAGE_KEYS.TAB_COUNTS]: tabCounts
         });
+
+        if (typeof tabId === 'number' && tabId >= 0) {
+          await syncTabBadge(tabId, scopeHostname || message.url || '');
+        }
 
         sendResponse({ ok: true, blockedHistory: nextHistory });
       });

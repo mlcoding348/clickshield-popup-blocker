@@ -759,9 +759,33 @@ export default function App() {
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-lg font-semibold text-slate-50">Toolbar Popup Replica</h2>
-                <p className="text-xs text-slate-400">
-                  Live state synced with the testbed above · Badge count:{' '}
-                  <span className="font-mono text-slate-200 tabular-nums">{tabBadgeCount}</span>
+                <p className="flex items-center gap-2 text-xs text-slate-400">
+                  <span>Live state synced with the testbed above · Badge:</span>
+                  <span
+                    className={`inline-flex items-center justify-center rounded px-1.5 py-0.5 font-mono text-[10px] font-bold text-white tabular-nums ${
+                      !globalEnabled
+                        ? 'bg-[#64748B]'
+                        : tabBadgeCount > 0
+                          ? 'bg-[#2563EB]'
+                          : pausedOnSite
+                            ? 'bg-[#64748B]'
+                            : tempAllowRemainingSec > 0
+                              ? 'bg-[#D97706]'
+                              : 'bg-[#16A34A]'
+                    }`}
+                  >
+                    {!globalEnabled
+                      ? 'OFF'
+                      : tabBadgeCount > 0
+                        ? tabBadgeCount > 99
+                          ? '99+'
+                          : String(tabBadgeCount)
+                        : pausedOnSite
+                          ? 'OFF'
+                          : tempAllowRemainingSec > 0
+                            ? '30s'
+                            : 'ON'}
+                  </span>
                 </p>
               </div>
               <button

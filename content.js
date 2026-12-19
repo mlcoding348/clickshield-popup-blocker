@@ -75,6 +75,16 @@
         siteState.tempAllowUntil = 0;
         siteState.active = siteState.globalEnabled && !siteState.paused;
         syncToMainWorld();
+        try {
+          chrome.runtime.sendMessage(
+            { type: 'SYNC_BADGE', hostname: siteState.hostname, url: window.location.href },
+            () => {
+              void chrome.runtime.lastError;
+            }
+          );
+        } catch {
+          // Ignore if extension context reloaded
+        }
         if (isProtectionCurrentlyActive()) {
           scheduleOverlayScan();
         }
@@ -565,16 +575,17 @@
     }
 
     const bgAlpha = parseAlpha(style.backgroundColor);
+    const hasGradientBg = Boolean(style.backgroundImage && /gradient\(/i.test(style.backgroundImage));
     const hasBackdropFilter =
       (style.backdropFilter && style.backdropFilter !== 'none') ||
       (style.webkitBackdropFilter && style.webkitBackdropFilter !== 'none');
     const zIndex = parseInt(style.zIndex, 10);
-    const hasBackdropZ = Number.isNaN(zIndex) ? bgAlpha >= 0.2 : zIndex >= 5;
+    const hasBackdropZ = Number.isNaN(zIndex) ? bgAlpha >= 0.2 || hasGradientBg : zIndex >= 5;
 
     if (!hasBackdropZ && !hasBackdropFilter) return false;
 
     const textLen = (el.innerText || '').trim().length;
-    const isEmptyScrim = textLen === 0 && (bgAlpha >= 0.15 || hasBackdropFilter);
+    const isEmptyScrim = textLen === 0 && (bgAlpha >= 0.15 || hasGradientBg || hasBackdropFilter);
     return isEmptyScrim;
   }
 
@@ -596,7 +607,7 @@
   }
 
   function unlockScrollOnElement(el) {
-    if (!el || el.getAttribute(SCROLL_UNLOCKED_ATTR) === 'true') return;
+    if (!el) return;
     const style = window.getComputedStyle(el);
     const isLocked =
       style.overflow === 'hidden' ||
@@ -605,14 +616,16 @@
       el.style.overflowY === 'hidden';
     if (!isLocked) return;
 
-    const prev = {
-      overflow: el.style.getPropertyValue('overflow') || '',
-      overflowPriority: el.style.getPropertyPriority('overflow') || '',
-      overflowY: el.style.getPropertyValue('overflow-y') || '',
-      overflowYPriority: el.style.getPropertyPriority('overflow-y') || ''
-    };
-    el.setAttribute(PREV_OVERFLOW_ATTR, JSON.stringify(prev));
-    el.setAttribute(SCROLL_UNLOCKED_ATTR, 'true');
+    if (el.getAttribute(SCROLL_UNLOCKED_ATTR) !== 'true') {
+      const prev = {
+        overflow: el.style.getPropertyValue('overflow') || '',
+        overflowPriority: el.style.getPropertyPriority('overflow') || '',
+        overflowY: el.style.getPropertyValue('overflow-y') || '',
+        overflowYPriority: el.style.getPropertyPriority('overflow-y') || ''
+      };
+      el.setAttribute(PREV_OVERFLOW_ATTR, JSON.stringify(prev));
+      el.setAttribute(SCROLL_UNLOCKED_ATTR, 'true');
+    }
     el.style.setProperty('overflow', 'auto', 'important');
     el.style.setProperty('overflow-y', 'auto', 'important');
   }

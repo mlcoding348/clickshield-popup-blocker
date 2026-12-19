@@ -151,6 +151,7 @@
           state.tempAllowUntil = 0;
           clearInterval(countdownInterval);
           countdownInterval = null;
+          sendMessage({ type: 'SYNC_BADGE', hostname: state.hostname, url: state.url });
         }
         renderStatusBanner();
       }, 250);
@@ -309,6 +310,7 @@
     const res = await sendMessage({
       type: 'CLEAR_HISTORY',
       hostname: state.scope === 'site' ? state.hostname : '',
+      url: state.url,
       tabId: state.tabId
     });
     if (res && res.ok) {
